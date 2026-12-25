@@ -1,6 +1,13 @@
-import { Trophy } from 'lucide-react';
+import { Flame, Trophy } from 'lucide-react';
 import type { LeaderboardEntry } from '../types';
 import { EmptyState } from './EmptyState';
+
+function badgeClass(tone: 'emerald' | 'amber' | 'sky' | 'rose'): string {
+  if (tone === 'amber') return 'bg-amber-500/20 text-amber-300 border-amber-500/35';
+  if (tone === 'rose') return 'bg-rose-500/20 text-rose-300 border-rose-500/35';
+  if (tone === 'sky') return 'bg-sky-500/20 text-sky-300 border-sky-500/35';
+  return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35';
+}
 
 export function LeaderboardTable({
   entries,
@@ -26,7 +33,8 @@ export function LeaderboardTable({
           <thead>
             <tr className="border-b border-[#18243b] bg-[#0f182a] text-[11px] uppercase tracking-wider text-slate-400">
               <th className="py-3 px-4 font-medium">Rank</th>
-              <th className="py-3 px-4 font-medium">Fan</th>
+              <th className="py-3 px-4 font-medium">Fan &amp; Badges</th>
+              <th className="py-3 px-4 text-right font-medium">Streak</th>
               <th className="py-3 px-4 text-right font-medium">Exact</th>
               <th className="py-3 px-4 text-right font-medium">Adjacent</th>
               <th className="py-3 px-4 text-right font-medium">Scored</th>
@@ -58,11 +66,33 @@ export function LeaderboardTable({
                     </span>
                   </td>
                   <td className="py-3 px-4">
-                    <span className="font-semibold text-white">{entry.name}</span>
-                    {isMe && (
-                      <span className="ml-2 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                        You
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-white">{entry.name}</span>
+                      {isMe && (
+                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          You
+                        </span>
+                      )}
+                      {entry.badges?.map((b) => (
+                        <span
+                          key={b.id}
+                          className={`rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${badgeClass(
+                            b.tone,
+                          )}`}
+                        >
+                          {b.label}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">
+                    {entry.current_streak > 0 ? (
+                      <span className="inline-flex items-center gap-0.5 text-amber-300">
+                        <Flame className="h-3 w-3" />
+                        {entry.current_streak}
                       </span>
+                    ) : (
+                      <span className="text-slate-600">0</span>
                     )}
                   </td>
                   <td className="py-3 px-4 text-right font-mono text-emerald-300 tabular-nums">

@@ -3,10 +3,14 @@ import type {
   BallRow,
   BatterStats,
   BowlerStats,
+  FallOfWicket,
   InningsSummary,
   MatchDetail,
   MatchRow,
   OverSummary,
+  Partnership,
+  PhaseStats,
+  WinProbabilityPoint,
 } from '../db/types.js';
 import { ApiError } from '../middleware/error.js';
 
@@ -46,6 +50,173 @@ export function getInningsTeams(match: MatchRow, innings: 1 | 2): { battingTeam:
     : { battingTeam: secondBatting, bowlingTeam: firstBatting };
 }
 
+function buildDeterministicOverSummary(over: OverSummary, battingTeam: string): string {
+  const phase = over.overNo <= 6 ? 'powerplay' : over.overNo <= 15 ? 'middle-overs' : 'death-overs';
+  const parts: string[] = [];
+
+  if (!over.completed) {
+    parts.push(`Over ${over.overNo} in progress: ${battingTeam} have taken ${over.runs} run${over.runs === 1 ? '' : 's'}`);
+  } else if (over.runs >= 15) {
+    parts.push(`Explosive ${phase} over! ${battingTeam} hammered ${over.runs} runs off ${over.bowler}`);
+  } else if (over.runs <= 4) {
+    parts.push(`Tight ${phase} over from ${over.bowler}, conceding just ${over.runs} run${over.runs === 1 ? '' : 's'}`);
+  } else {
+    parts.push(`${battingTeam} collected ${over.runs} run${over.runs === 1 ? '' : 's'} from Over ${over.overNo} bowled by ${over.bowler}`);
+  }
+
+  const highlights: string[] = [];
+  if (over.wickets > 0) {
+    highlights.push(`${over.wickets} wicket${over.wickets === 1 ? '' : 's'}`);
+  }
+  if (over.sixes > 0) {
+    highlights.push(`${over.sixes} six${over.sixes === 1 ? '' : 'es'}`);
+  }
+  if (over.fours > 0) {
+    highlights.push(`${over.fours} four${over.fours === 1 ? '' : 's'}`);
+  }
+
+  return highlights.length > 0 ? `${parts[0]} (${highlights.join(', ')}).` : `${parts[0]}.`;
+}
+
+function computePhaseBounds(oversLimit: number): Array<{ name: PhaseStats['name']; start: number; end: number }> {
+  if (oversLimit >= 16) {
+    return [
+      { name: 'Powerplay', start: 1, end: 6 },
+      { name: 'Middle', start: 7, end: 15 },
+      { name: 'Death', start: 16, end: oversLimit },
+    ];
+  }
+  const pEnd = Math.max(1, Math.ceil(oversLimit * 0.3));
+  const mEnd = Math.max(pEnd, Math.ceil(oversLimit * 0.75));
+  const phases: Array<{ name: PhaseStats['name']; start: number; end: number }> = [
+    { name: 'Powerplay', start: 1, end: pEnd },
+  ];
+  if (mEnd > pEnd) phases.push({ name: 'Middle', start: pEnd + 1, end: mEnd });
+  if (oversLimit > mEnd) phases.push({ name: 'Death', start: mEnd + 1, end: oversLimit });
+  return phases;
+}
+
+export function computeWinProbabilityTimeline(
+  match: MatchRow,
+  allBalls: BallRow[],
+  innings1Runs: number,
+): MatchDetail['winProbability'] {
+  const teamA = match.team_a;
+  const teamB = match.team_b;
+  const maxBalls = Math.max(6, Number(match.overs_limit) * 6);
+  const parTotal = Math.round(Number(match.overs_limit) * 8.5); // ~170 par in 20 overs
+
+  const clamp = (v: number, min = 2, max = 98) => Math.max(min, Math.min(max, v));
+  const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
+
+  const sorted = [...allBalls].sort((a, b) => a.seq - b.seq);
+  const timeline: WinProbabilityPoint[] = [];
+
+  let inn1Score = 0;
+  let inn1Wkts = 0;
+  let inn1Legal = 0;
+  let inn2Score = 0;
+  let inn2Wkts = 0;
+  let inn2Legal = 0;
+  let prevTeamAPct = 50;
+
+  for (const ball of sorted) {
+    const { battingTeam, bowlingTeam } = getInningsTeams(match, ball.innings);
+    const totalBallRuns = ball.runs + ball.extras;
+    let battingWinPct = 50;
+    let scoreLabel = '';
+    let overLabel = '';
+
+    if (ball.innings === 1) {
+      inn1Score += totalBallRuns;
+      if (ball.wicket) inn1Wkts += 1;
+      if (ball.legal) inn1Legal += 1;
+
+      const overStr = formatOvers(inn1Legal);
+      scoreLabel = `${inn1Score}/${inn1Wkts}`;
+      overLabel = `I1 ${overStr}`;
+
+      const expectedAtStage = (inn1Legal / maxBalls) * parTotal;
+      const runDelta = inn1Score - expectedAtStage;
+      const expectedWkts = (inn1Legal / maxBalls) * 6;
+      const wktAdvantage = (expectedWkts - inn1Wkts) * 6.5;
+      battingWinPct = Math.round(clamp(sigmoid((runDelta + wktAdvantage) / 28) * 100, 12, 88));
+    } else {
+      inn2Score += totalBallRuns;
+      if (ball.wicket) inn2Wkts += 1;
+      if (ball.legal) inn2Legal += 1;
+
+      const overStr = formatOvers(inn2Legal);
+      scoreLabel = `${inn2Score}/${inn2Wkts}`;
+      overLabel = `I2 ${overStr}`;
+
+      const target = innings1Runs + 1;
+      const runsNeeded = target - inn2Score;
+      const ballsLeft = maxBalls - inn2Legal;
+      const wktsLeft = 10 - inn2Wkts;
+
+      if (runsNeeded <= 0) {
+        battingWinPct = 100;
+      } else if (ballsLeft <= 0 || wktsLeft <= 0) {
+        battingWinPct = 0;
+      } else {
+        const crr = inn2Legal > 0 ? (inn2Score * 6) / inn2Legal : 8;
+        const rrr = (runsNeeded * 6) / ballsLeft;
+        const rateGap = crr - rrr;
+        const resourceFactor = (wktsLeft - 5) * 0.34;
+        const urgencyFactor = ballsLeft < 24 && runsNeeded > ballsLeft * 1.8 ? -1.1 : 0;
+        const pressure = ((runsNeeded - ballsLeft * 1.35) / Math.max(12, ballsLeft * 0.4)) * -0.55;
+        battingWinPct = Math.round(clamp(sigmoid(rateGap * 0.35 + resourceFactor + urgencyFactor + pressure) * 100, 2, 98));
+      }
+    }
+
+    const teamAPct = battingTeam === teamA ? battingWinPct : 100 - battingWinPct;
+    const teamBPct = 100 - teamAPct;
+    const delta = teamAPct - prevTeamAPct;
+
+    let turningPoint: string | null = null;
+    if (ball.wicket) {
+      turningPoint = `Wicket: ${ball.batter} out (${overLabel})`;
+    } else if (Math.abs(delta) >= 6) {
+      turningPoint = `${ball.runs === 6 ? 'SIX' : ball.runs === 4 ? 'FOUR' : 'Swing'}: ${ball.batter} (${delta > 0 ? `${teamA} +${delta}%` : `${teamB} +${Math.abs(delta)}%`})`;
+    } else if (ball.runs === 6 && Math.abs(delta) >= 3) {
+      turningPoint = `SIX by ${ball.batter} (${overLabel})`;
+    }
+
+    timeline.push({
+      seq: ball.seq,
+      innings: ball.innings,
+      overLabel,
+      scoreLabel,
+      battingTeam,
+      bowlingTeam,
+      teamAPct,
+      teamBPct,
+      delta,
+      turningPoint,
+    });
+
+    prevTeamAPct = teamAPct;
+  }
+
+  const latest = timeline.length > 0 ? timeline[timeline.length - 1] : null;
+  const teamAPct = latest ? latest.teamAPct : 50;
+  const teamBPct = latest ? latest.teamBPct : 50;
+  const favoredTeam = teamAPct === teamBPct ? 'Even' : teamAPct > teamBPct ? teamA : teamB;
+
+  const turningPoints = timeline.filter((pt) => pt.turningPoint !== null).slice(-8).reverse();
+
+  return {
+    teamA,
+    teamB,
+    teamAPct,
+    teamBPct,
+    favoredTeam,
+    timeline,
+    turningPoints,
+  };
+}
+
 export function computeInningsSummary(
   match: MatchRow,
   innings: 1 | 2,
@@ -64,6 +235,21 @@ export function computeInningsSummary(
   const bowlerMap = new Map<string, BowlerStats>();
   const overMap = new Map<number, OverSummary>();
   const overBowlerRuns = new Map<string, { bowler: string; runs: number; legalBalls: number }>();
+
+  const fallOfWickets: FallOfWicket[] = [];
+  const partnerships: Partnership[] = [];
+  let currentPartner: { batterA: string; batterB: string; runs: number; balls: number } | null = null;
+
+  const phaseBounds = computePhaseBounds(Number(match.overs_limit));
+  const phaseMap = new Map<PhaseStats['name'], { overRange: string; runs: number; wickets: number; legalBalls: number }>();
+  for (const pb of phaseBounds) {
+    phaseMap.set(pb.name, {
+      overRange: `${pb.start}–${pb.end}`,
+      runs: 0,
+      wickets: 0,
+      legalBalls: 0,
+    });
+  }
 
   const ensureBatter = (name: string): BatterStats => {
     let b = batterMap.get(name);
@@ -115,6 +301,26 @@ export function computeInningsSummary(
     else if (ball.extra_type === 'bye') extrasBreakdown.byes += ball.extras;
     else if (ball.extra_type === 'leg_bye') extrasBreakdown.legByes += ball.extras;
 
+    // Phase tracking
+    const matchingPhase = phaseBounds.find((pb) => ball.over_no >= pb.start && ball.over_no <= pb.end);
+    if (matchingPhase) {
+      const pStats = phaseMap.get(matchingPhase.name)!;
+      pStats.runs += totalBallRuns;
+      if (ball.wicket) pStats.wickets += 1;
+      if (ball.legal) pStats.legalBalls += 1;
+    }
+
+    // Partnership tracking
+    const partnerA = ball.batter;
+    const partnerB = ball.non_striker || 'Partner';
+    if (!currentPartner) {
+      currentPartner = { batterA: partnerA, batterB: partnerB, runs: 0, balls: 0 };
+    }
+    currentPartner.runs += totalBallRuns;
+    if (ball.extra_type !== 'wide') {
+      currentPartner.balls += 1;
+    }
+
     // Batter stats
     const batter = ensureBatter(ball.batter);
     if (ball.non_striker) ensureBatter(ball.non_striker);
@@ -131,6 +337,26 @@ export function computeInningsSummary(
       dismissed.dismissal = ball.dismissal_type
         ? `${ball.dismissal_type} b ${ball.bowler}`
         : `out b ${ball.bowler}`;
+
+      fallOfWickets.push({
+        wicketNo: wickets,
+        score: runs,
+        overs: formatOvers(legalBalls),
+        batter: dismissedName,
+        bowler: ball.bowler,
+        dismissalType: ball.dismissal_type,
+        seq: ball.seq,
+      });
+
+      partnerships.push({
+        batterA: currentPartner.batterA,
+        batterB: currentPartner.batterB,
+        runs: currentPartner.runs,
+        balls: currentPartner.balls,
+        active: false,
+        wicketNo: wickets,
+      });
+      currentPartner = null;
     }
 
     // Bowler stats (byes/leg-byes not charged to bowler)
@@ -163,12 +389,17 @@ export function computeInningsSummary(
         legalBalls: 0,
         completed: false,
         bowler: ball.bowler,
+        fours: 0,
+        sixes: 0,
+        summary: '',
         balls: [],
       };
       overMap.set(ball.over_no, over);
     }
     over.runs += totalBallRuns;
     if (ball.wicket) over.wickets += 1;
+    if (ball.runs === 4) over.fours += 1;
+    if (ball.runs === 6) over.sixes += 1;
     if (ball.legal) over.legalBalls += 1;
     over.completed = over.legalBalls >= 6;
     over.balls.push({
@@ -182,6 +413,18 @@ export function computeInningsSummary(
     });
   }
 
+  // Push active unbroken partnership if one exists
+  if (currentPartner && (currentPartner.runs > 0 || currentPartner.balls > 0)) {
+    partnerships.push({
+      batterA: currentPartner.batterA,
+      batterB: currentPartner.batterB,
+      runs: currentPartner.runs,
+      balls: currentPartner.balls,
+      active: true,
+      wicketNo: wickets + 1,
+    });
+  }
+
   for (const ob of overBowlerRuns.values()) {
     if (ob.legalBalls >= 6 && ob.runs === 0) {
       const bw = bowlerMap.get(ob.bowler);
@@ -189,7 +432,7 @@ export function computeInningsSummary(
     }
   }
 
-  // Finalize derived rates
+  // Finalize derived rates and over summaries
   for (const b of batterMap.values()) {
     b.strikeRate = b.balls > 0 ? Number(((b.runs * 100) / b.balls).toFixed(1)) : 0;
   }
@@ -198,6 +441,26 @@ export function computeInningsSummary(
     bw.economy = bw.balls > 0 ? Number(((bw.runs * 6) / bw.balls).toFixed(2)) : 0;
   }
 
+  const overSummaries = Array.from(overMap.values())
+    .sort((a, b) => a.overNo - b.overNo)
+    .map((over) => ({
+      ...over,
+      summary: buildDeterministicOverSummary(over, battingTeam),
+    }));
+
+  const phases: PhaseStats[] = phaseBounds.map((pb) => {
+    const raw = phaseMap.get(pb.name)!;
+    return {
+      name: pb.name,
+      overRange: raw.overRange,
+      runs: raw.runs,
+      wickets: raw.wickets,
+      legalBalls: raw.legalBalls,
+      overs: formatOvers(raw.legalBalls),
+      runRate: raw.legalBalls > 0 ? Number(((raw.runs * 6) / raw.legalBalls).toFixed(2)) : 0,
+    };
+  });
+
   const lastBall = balls.length > 0 ? balls[balls.length - 1] : null;
   let striker: string | null = null;
   let nonStriker: string | null = null;
@@ -205,7 +468,6 @@ export function computeInningsSummary(
 
   if (lastBall) {
     currentBowler = lastBall.bowler;
-    // Rotate strike visually if odd runs were taken on a non-wicket ball
     const totalRunsForRotation =
       lastBall.extra_type === 'wide' ? Math.max(0, lastBall.extras - 1) : lastBall.runs;
     const swapped = !lastBall.wicket && totalRunsForRotation % 2 === 1;
@@ -268,7 +530,10 @@ export function computeInningsSummary(
     currentBowler,
     batters: Array.from(batterMap.values()),
     bowlers: Array.from(bowlerMap.values()),
-    overSummaries: Array.from(overMap.values()).sort((a, b) => a.overNo - b.overNo),
+    overSummaries,
+    fallOfWickets,
+    partnerships,
+    phases,
   };
 }
 
@@ -318,19 +583,19 @@ export async function buildMatchDetail(match: MatchRow): Promise<MatchDetail> {
     match.current_innings === 2 ? innings1.runs + 1 : target,
   );
 
+  const winProbability = computeWinProbabilityTimeline(match, normalizedBalls, innings1.runs);
+
   const activeSummary = match.current_innings === 2 ? innings2 : innings1;
   const activeBalls = normalizedBalls.filter((b) => b.innings === match.current_innings);
   const completedOvers = Math.floor(activeSummary.legalBalls / 6);
   const ballsInCurrentOver = activeSummary.legalBalls % 6;
 
-  // Determine which over is currently underway and which over is open for predictions
   let currentOverNo = completedOvers + 1;
   let hasBallInCurrentOver = false;
 
   if (activeBalls.length > 0) {
     const lastActive = activeBalls[activeBalls.length - 1];
     if (lastActive.legal && lastActive.ball_no >= 6) {
-      // Previous over just finished, next over hasn't started yet!
       currentOverNo = lastActive.over_no + 1;
       hasBallInCurrentOver = false;
     } else {
@@ -360,6 +625,7 @@ export async function buildMatchDetail(match: MatchRow): Promise<MatchDetail> {
     created_at: new Date(match.created_at).toISOString(),
     updated_at: new Date(match.updated_at).toISOString(),
     innings: { 1: innings1, 2: innings2 },
+    winProbability,
     active: {
       innings: Number(match.current_innings) as 1 | 2,
       battingTeam: activeSummary.battingTeam,

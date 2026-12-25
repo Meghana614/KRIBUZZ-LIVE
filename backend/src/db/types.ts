@@ -115,6 +115,9 @@ export interface OverSummary {
   legalBalls: number;
   completed: boolean;
   bowler: string;
+  fours: number;
+  sixes: number;
+  summary: string;
   balls: Array<{
     seq: number;
     label: string;
@@ -124,6 +127,48 @@ export interface OverSummary {
     wicket: boolean;
     legal: boolean;
   }>;
+}
+
+export interface FallOfWicket {
+  wicketNo: number;
+  score: number;
+  overs: string;
+  batter: string;
+  bowler: string;
+  dismissalType: string | null;
+  seq: number;
+}
+
+export interface Partnership {
+  batterA: string;
+  batterB: string;
+  runs: number;
+  balls: number;
+  active: boolean;
+  wicketNo: number;
+}
+
+export interface PhaseStats {
+  name: 'Powerplay' | 'Middle' | 'Death';
+  overRange: string;
+  runs: number;
+  wickets: number;
+  legalBalls: number;
+  overs: string;
+  runRate: number;
+}
+
+export interface WinProbabilityPoint {
+  seq: number;
+  innings: 1 | 2;
+  overLabel: string;
+  scoreLabel: string;
+  battingTeam: string;
+  bowlingTeam: string;
+  teamAPct: number;
+  teamBPct: number;
+  delta: number;
+  turningPoint: string | null;
 }
 
 export interface InningsSummary {
@@ -150,6 +195,9 @@ export interface InningsSummary {
   batters: BatterStats[];
   bowlers: BowlerStats[];
   overSummaries: OverSummary[];
+  fallOfWickets: FallOfWicket[];
+  partnerships: Partnership[];
+  phases: PhaseStats[];
 }
 
 export interface MatchDetail {
@@ -168,6 +216,15 @@ export interface MatchDetail {
   innings: {
     1: InningsSummary;
     2: InningsSummary;
+  };
+  winProbability: {
+    teamA: string;
+    teamB: string;
+    teamAPct: number;
+    teamBPct: number;
+    favoredTeam: string;
+    timeline: WinProbabilityPoint[];
+    turningPoints: WinProbabilityPoint[];
   };
   active: {
     innings: 1 | 2;

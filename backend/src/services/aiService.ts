@@ -534,3 +534,50 @@ export async function askTheMatch(question: string, match: MatchDetail): Promise
 
   return fallback;
 }
+
+export async function generateOverSummary(
+  battingTeam: string,
+  bowlingTeam: string,
+  over: {
+    innings: 1 | 2;
+    overNo: number;
+    runs: number;
+    wickets: number;
+    fours: number;
+    sixes: number;
+    bowler: string;
+    summary: string;
+    balls: Array<{ label: string }>;
+  },
+): Promise<{ summary: string; source: 'groq' | 'fallback' }> {
+  const aiText = await callGroq(
+    [
+      {
+        role: 'system',
+        content:
+          'You are a concise cricket broadcast analyst. Write 1–2 short sentences summarizing the over strictly using the provided JSON facts. Do NOT invent players, scores, shots, or events.',
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          battingTeam,
+          bowlingTeam,
+          innings: over.innings,
+          overNo: over.overNo,
+          bowler: over.bowler,
+          runsConceded: over.runs,
+          wickets: over.wickets,
+          fours: over.fours,
+          sixes: over.sixes,
+          deliveries: over.balls.map((b) => b.label),
+        }),
+      },
+    ],
+    { temperature: 0.35, maxTokens: 90, timeoutMs: 4500 },
+  );
+
+  if (!aiText || aiText.length < 12) {
+    return { summary: over.summary, source: 'fallback' };
+  }
+  return { summary: aiText.replace(/^["']|["']$/g, '').trim(), source: 'groq' };
+}

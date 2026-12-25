@@ -6,6 +6,9 @@ import { OverBallsStrip } from '../components/OverBallsStrip';
 import { BallFeed } from '../components/BallFeed';
 import { BattingBowlingTables } from '../components/BattingBowlingTables';
 import { RunRateChart } from '../components/RunRateChart';
+import { WinProbabilityChart } from '../components/WinProbabilityChart';
+import { PhaseAndPartnerships } from '../components/PhaseAndPartnerships';
+import { OverSummariesPanel } from '../components/OverSummariesPanel';
 import { ChatWidget } from '../components/ChatWidget';
 import { LoadingState } from '../components/LoadingState';
 
@@ -98,9 +101,21 @@ export function LiveMatchPage() {
         </div>
       )}
 
-      {activeTab === 'scorecard' && <BattingBowlingTables match={match} />}
+      {activeTab === 'scorecard' && (
+        <div className="space-y-5">
+          <BattingBowlingTables match={match} />
+          <PhaseAndPartnerships match={match} />
+        </div>
+      )}
 
-      {activeTab === 'analytics' && <RunRateChart match={match} />}
+      {activeTab === 'analytics' && (
+        <div className="space-y-5">
+          <WinProbabilityChart match={match} />
+          <RunRateChart match={match} />
+          <PhaseAndPartnerships match={match} />
+          <OverSummariesPanel match={match} />
+        </div>
+      )}
 
       {activeTab === 'chat' && <ChatWidget heightClass="h-[520px]" />}
     </div>

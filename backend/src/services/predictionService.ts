@@ -18,6 +18,60 @@ export function scorePrediction(predicted: PredictionBucket, actualRuns: number)
   return 0;                  // Incorrect
 }
 
+export interface PredictionBadge {
+  id: string;
+  label: string;
+  tone: 'emerald' | 'amber' | 'sky' | 'rose';
+}
+
+export function computeStreaksAndBadges(
+  userPredictions: Array<{ scored: boolean; points: number; innings: number; over_no: number }>,
+): { currentStreak: number; bestStreak: number; badges: PredictionBadge[] } {
+  const scoredOrdered = [...userPredictions]
+    .filter((p) => p.scored)
+    .sort((a, b) => a.innings - b.innings || a.over_no - b.over_no);
+
+  let bestStreak = 0;
+  let running = 0;
+  let exactHits = 0;
+  let hitCount = 0;
+
+  for (const p of scoredOrdered) {
+    if (p.points > 0) {
+      running += 1;
+      hitCount += 1;
+      if (p.points === 10) exactHits += 1;
+      if (running > bestStreak) bestStreak = running;
+    } else {
+      running = 0;
+    }
+  }
+
+  const currentStreak = running;
+  const totalPreds = userPredictions.length;
+  const accuracy = scoredOrdered.length > 0 ? (hitCount * 100) / scoredOrdered.length : 0;
+
+  const badges: PredictionBadge[] = [];
+  if (exactHits >= 3) {
+    badges.push({ id: 'oracle', label: 'Oracle', tone: 'amber' });
+  }
+  if (currentStreak >= 3) {
+    badges.push({ id: 'hot_streak', label: `${currentStreak}x Streak`, tone: 'rose' });
+  } else if (bestStreak >= 3) {
+    badges.push({ id: 'streak_master', label: 'Streak Master', tone: 'rose' });
+  }
+  if (scoredOrdered.length >= 2 && accuracy >= 70) {
+    badges.push({ id: 'sharp_eye', label: 'Sharp Eye', tone: 'emerald' });
+  }
+  if (totalPreds >= 5) {
+    badges.push({ id: 'regular', label: 'Match Regular', tone: 'sky' });
+  } else if (hitCount >= 1 && badges.length === 0) {
+    badges.push({ id: 'first_call', label: 'First Hit', tone: 'emerald' });
+  }
+
+  return { currentStreak, bestStreak, badges };
+}
+
 export async function submitPrediction(input: {
   matchId: string;
   userId: string;
@@ -46,7 +100,6 @@ export async function submitPrediction(input: {
     throw new ApiError(400, `Over number must be between 1 and ${match.overs_limit}.`, 'INVALID_OVER');
   }
 
-  // Lock rule: once ANY ball in (match_id, innings, over_no) has been bowled, predictions for that over are locked.
   const startedCheck = await db.query<{ cnt: string }>(
     `SELECT COUNT(*)::int AS cnt FROM balls
      WHERE match_id = $1 AND innings = $2 AND over_no = $3`,
@@ -60,7 +113,6 @@ export async function submitPrediction(input: {
     );
   }
 
-  // Duplicate check (also enforced by UNIQUE constraint)
   const dupCheck = await db.query<{ id: string }>(
     `SELECT id FROM predictions
      WHERE match_id = $1 AND user_id = $2 AND innings = $3 AND over_no = $4`,
@@ -158,6 +210,9 @@ export interface LeaderboardEntry {
   exact_hits: number;
   adjacent_hits: number;
   accuracy_pct: number;
+  current_streak: number;
+  best_streak: number;
+  badges: PredictionBadge[];
 }
 
 export async function getLeaderboard(matchId = 'demo', limit = 50): Promise<LeaderboardEntry[]> {
@@ -189,10 +244,38 @@ export async function getLeaderboard(matchId = 'demo', limit = 50): Promise<Lead
     [matchId, safeLimit],
   );
 
+  // Fetch prediction rows to compute streaks & badges per user in one query
+  const predRowsRes = await db.query<{
+    user_id: string;
+    innings: number;
+    over_no: number;
+    points: number;
+    scored: boolean;
+  }>(
+    `SELECT user_id, innings, over_no, points, scored
+     FROM predictions
+     WHERE match_id = $1
+     ORDER BY innings ASC, over_no ASC`,
+    [matchId],
+  );
+
+  const byUser = new Map<string, Array<{ innings: number; over_no: number; points: number; scored: boolean }>>();
+  for (const pr of predRowsRes.rows) {
+    const arr = byUser.get(pr.user_id) ?? [];
+    arr.push({
+      innings: Number(pr.innings),
+      over_no: Number(pr.over_no),
+      points: Number(pr.points),
+      scored: Boolean(pr.scored),
+    });
+    byUser.set(pr.user_id, arr);
+  }
+
   return rows.map((r, idx) => {
     const scored = Number(r.scored_predictions);
     const exact = Number(r.exact_hits);
     const adjacent = Number(r.adjacent_hits);
+    const { currentStreak, bestStreak, badges } = computeStreaksAndBadges(byUser.get(r.user_id) ?? []);
     return {
       rank: idx + 1,
       user_id: r.user_id,
@@ -203,6 +286,9 @@ export async function getLeaderboard(matchId = 'demo', limit = 50): Promise<Lead
       exact_hits: exact,
       adjacent_hits: adjacent,
       accuracy_pct: scored > 0 ? Number((((exact + adjacent) * 100) / scored).toFixed(1)) : 0,
+      current_streak: currentStreak,
+      best_streak: bestStreak,
+      badges,
     };
   });
 }

@@ -161,6 +161,39 @@ export function ScoreboardHero({ match }: { match: MatchDetail }) {
           </div>
         </div>
       </div>
+
+      {/* Compact Live Win Probability Bar */}
+      {match.winProbability && match.last_seq > 0 && (
+        <div className="border-t border-[#18243b] bg-[#09101d] px-5 py-2.5">
+          <div className="flex items-center justify-between text-[11px] font-semibold mb-1.5">
+            <span style={{ color: teamColor(match.winProbability.teamA) }}>
+              {teamCode(match.winProbability.teamA)} {match.winProbability.teamAPct}%
+            </span>
+            <span className="text-[10px] uppercase tracking-wider text-slate-500">
+              Live Win Probability
+            </span>
+            <span style={{ color: teamColor(match.winProbability.teamB) }}>
+              {teamCode(match.winProbability.teamB)} {match.winProbability.teamBPct}%
+            </span>
+          </div>
+          <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#18243b]">
+            <div
+              className="h-full transition-all duration-500"
+              style={{
+                width: `${match.winProbability.teamAPct}%`,
+                backgroundColor: teamColor(match.winProbability.teamA),
+              }}
+            />
+            <div
+              className="h-full transition-all duration-500"
+              style={{
+                width: `${match.winProbability.teamBPct}%`,
+                backgroundColor: teamColor(match.winProbability.teamB),
+              }}
+            />
+          </div>
+        </div>
+      )}
     </section>
   );
 }
